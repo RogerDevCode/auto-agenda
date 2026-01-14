@@ -1,0 +1,17 @@
+[Unit]
+Description=AutoAgenda DB Keep-Alive Service
+After=network.target
+
+[Service]
+Type=simple
+User=manager
+WorkingDirectory=/home/manager/Sync/N8N Projects/AutoAgenda/db_keepalive
+ExecStart=/home/manager/Sync/N8N Projects/AutoAgenda/db_keepalive/venv/bin/python3 "/home/manager/Sync/N8N Projects/AutoAgenda/db_keepalive/main.py"
+Restart=on-failure
+RestartSec=30
+# Limites de seguridad
+StartLimitInterval=300
+StartLimitBurst=5
+
+[Install]
+WantedBy=multi-user.target

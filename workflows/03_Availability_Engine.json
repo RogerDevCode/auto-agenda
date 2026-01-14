@@ -1,0 +1,256 @@
+{
+  "name": "03_Availability_Engine",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "availability",
+        "responseMode": "lastNode",
+        "responseData": "allItemData"
+      },
+      "id": "webhook-node",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        4000,
+        500
+      ],
+      "webhookId": "availability-final"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawInput = $input.all()[0].json || {};\nconst inputData = rawInput.body || rawInput;\nreturn [{ json: { ...inputData } }];"
+      },
+      "name": "Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4250,
+        500
+      ],
+      "id": "normalize-id"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT \n    p.id as professional_id, p.name as professional_name, p.google_calendar_id, t.config->>'timezone' as timezone, p.slot_duration_minutes, p.min_notice_hours, s.day_of_week, s.start_time, s.end_time\nFROM professionals p\nINNER JOIN tenants t ON p.tenant_id = t.id\nLEFT JOIN schedules s ON s.professional_id = p.id\nWHERE p.id = $1::uuid AND p.deleted_at IS NULL;",
+        "options": {
+          "queryReplacement": "={{ [$json.professional_id] }}"
+        }
+      },
+      "name": "Get Config",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4500,
+        500
+      ],
+      "id": "pg-config-id",
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const items = $input.all();\nconst config = items[0].json;\nreturn [{\n    json: {\n        ...config,\n        schedules: items.map(i => ({ day_of_week: i.json.day_of_week, start_time: i.json.start_time, end_time: i.json.end_time }))\n    }\n}];"
+      },
+      "name": "Consolidate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4750,
+        500
+      ],
+      "id": "consolidate-id"
+    },
+    {
+      "parameters": {
+        "url": "={{ 'https://www.googleapis.com/calendar/v3/calendars/' + ($json.google_calendar_id || 'dev.n8n.stax@gmail.com') + '/events' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "sendQuery": true,
+        "queryParameters": {
+          "parameters": [
+            {
+              "name": "timeMin",
+              "value": "={{ $('Normalize').first().json.start_date }}T00:00:00-03:00"
+            },
+            {
+              "name": "timeMax",
+              "value": "={{ $('Normalize').first().json.end_date }}T23:59:59-03:00"
+            },
+            {
+              "name": "singleEvents",
+              "value": "true"
+            }
+          ]
+        }
+      },
+      "name": "GCal HTTP",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        5000,
+        400
+      ],
+      "id": "gcal-http-id",
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "XqQSt3whzQJtRNhO",
+          "name": "Google Calendar account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT start_time, end_time FROM appointments WHERE professional_id = $1::uuid AND status IN ('confirmed', 'pending') AND start_time >= $2::date AND end_time <= $3::date AND deleted_at IS NULL;",
+        "options": {
+          "queryReplacement": "={{ [$('Normalize').first().json.professional_id, $('Normalize').first().json.start_date, $('Normalize').first().json.end_date] }}"
+        }
+      },
+      "name": "DB Busy",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5000,
+        600
+      ],
+      "id": "pg-apt-id",
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "mode": "append"
+      },
+      "name": "Merge",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 3,
+      "position": [
+        5250,
+        500
+      ],
+      "id": "merge-id"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst { DateTime } = require('luxon');\n\n// --- Helper Functions ---\nfunction safeGet(obj, path, defaultValue = null) {\n    if (!obj || typeof obj !== 'object') return defaultValue;\n    const keys = path.split('.');\n    let result = obj;\n    for (const key of keys) {\n        if (result === null || result === undefined) return defaultValue;\n        result = result[key];\n    }\n    return result !== undefined ? result : defaultValue;\n}\n\nfunction safeArray(arr) {\n    if (Array.isArray(arr)) return arr;\n    if (arr) return [arr];\n    return [];\n}\n\ntry {\n    // --- Input Validation ---\n    const configItem = $('Consolidate').first();\n    if (!configItem) throw new Error('Missing configuration data');\n    const config = configItem.json;\n\n    const contextItem = $('Normalize').first();\n    if (!contextItem) throw new Error('Missing context data');\n    const context = contextItem.json;\n\n    const timezone = safeGet(config, 'timezone', 'America/Santiago');\n    const slotDuration = parseInt(safeGet(config, 'slot_duration_minutes', 30));\n    const minNotice = parseInt(safeGet(config, 'min_notice_hours', 2));\n\n    if (isNaN(slotDuration) || slotDuration <= 0) throw new Error('Invalid slot_duration_minutes');\n    if (isNaN(minNotice) || minNotice < 0) throw new Error('Invalid min_notice_hours');\n\n    if (!context.start_date || !context.end_date) throw new Error('Missing date range');\n\n    const startDate = DateTime.fromISO(context.start_date, { zone: timezone }).startOf('day');\n    const endDate = DateTime.fromISO(context.end_date, { zone: timezone }).endOf('day');\n    const now = DateTime.now().setZone(timezone);\n\n    if (!startDate.isValid || !endDate.isValid) throw new Error('Invalid date format');\n\n    let busy = [];\n\n    // --- Process DB Appointments ---\n    safeArray($('DB Busy').all()).forEach(item => {\n        try {\n            const start = safeGet(item, 'json.start_time');\n            const end = safeGet(item, 'json.end_time');\n            if (start && end) {\n                busy.push({\n                    s: DateTime.fromISO(start).toMillis(),\n                    e: DateTime.fromISO(end).toMillis()\n                });\n            }\n        } catch (e) {\n            console.warn('[WARN] Invalid DB appointment:', e.message);\n        }\n    });\n\n    // --- Process GCal Events ---\n    const gcalItem = $('GCal HTTP').first();\n    const gcalItems = safeGet(gcalItem, 'json.items', []);\n    \n    safeArray(gcalItems).forEach(g => {\n        try {\n            if (g.status === 'cancelled') return;\n            \n            let s, e;\n            const startDateTime = safeGet(g, 'start.dateTime');\n            const endDateTime = safeGet(g, 'end.dateTime');\n            const startDateVal = safeGet(g, 'start.date');\n            const endDateVal = safeGet(g, 'end.date');\n\n            if (startDateTime && endDateTime) {\n                s = DateTime.fromISO(startDateTime).toMillis();\n                e = DateTime.fromISO(endDateTime).toMillis();\n            } else if (startDateVal && endDateVal) {\n                s = DateTime.fromISO(startDateVal, { zone: timezone }).startOf('day').toMillis();\n                e = DateTime.fromISO(endDateVal, { zone: timezone }).endOf('day').toMillis();\n            }\n\n            if (s && e) busy.push({ s, e });\n        } catch (e) {\n            console.warn('[WARN] Invalid GCal event:', e.message);\n        }\n    });\n\n    // --- Slot Generation ---\n    let slots = [];\n    let current = startDate;\n    const schedules = safeArray(config.schedules);\n\n    // Safety Loop Limit\n    let daysProcessed = 0;\n    while (current <= endDate && daysProcessed < 365) {\n        const day = current.weekday;\n        // Filter rules for this day\n        const rules = schedules.filter(s => {\n            const d = safeGet(s, 'day_of_week');\n            return d === day || d === (day % 7);\n        });\n\n        rules.forEach(r => {\n            try {\n                const startTimeStr = safeGet(r, 'start_time');\n                const endTimeStr = safeGet(r, 'end_time');\n                \n                if (!startTimeStr || !endTimeStr) return;\n\n                let sTime = current.set({ \n                    hour: parseInt(startTimeStr.split(':')[0]), \n                    minute: parseInt(startTimeStr.split(':')[1]) \n                });\n                let eTime = current.set({ \n                    hour: parseInt(endTimeStr.split(':')[0]), \n                    minute: parseInt(endTimeStr.split(':')[1]) \n                });\n\n                if (!sTime.isValid || !eTime.isValid) return;\n\n                // Loop slots\n                let slotCount = 0;\n                while (sTime.plus({ minutes: slotDuration }) <= eTime && slotCount < 100) {\n                    const slotEnd = sTime.plus({ minutes: slotDuration });\n                    const sMs = sTime.toMillis();\n                    const eMs = slotEnd.toMillis();\n\n                    // Rules: Not past + No conflict\n                    const isPast = sTime <= now.plus({ hours: minNotice });\n                    const hasConflict = busy.some(b => sMs < b.e && eMs > b.s);\n\n                    if (!isPast && !hasConflict) {\n                        slots.push({\n                            time: sTime.toFormat('HH:mm'),\n                            date: sTime.toISODate(),\n                            start: sTime.toISO()\n                        });\n                    }\n                    sTime = slotEnd;\n                    slotCount++;\n                }\n            } catch (e) {\n                console.warn('[WARN] Error processing rule:', e.message);\n            }\n        });\n        \n        current = current.plus({ days: 1 });\n        daysProcessed++;\n    }\n\n    return [{\n        json: {\n            status: 'SUCCESS',\n            slots: slots,\n            count: slots.length,\n            debug_busy: busy.length\n        }\n    }];\n\n} catch (error) {\n    return [{\n        json: {\n            status: 'ERROR',\n            error_code: 'CALCULATION_FAILED',\n            message: 'Error calculating slots',\n            details: error.message,\n            timestamp: new Date().toISOString()\n        }\n    }];\n}\n"
+      },
+      "name": "Calculate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5500,
+        500
+      ],
+      "id": "calc-id"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize": {
+      "main": [
+        [
+          {
+            "node": "Get Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Config": {
+      "main": [
+        [
+          {
+            "node": "Consolidate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consolidate": {
+      "main": [
+        [
+          {
+            "node": "GCal HTTP",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "DB Busy",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GCal HTTP": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "DB Busy": {
+      "main": [
+        [
+          {
+            "node": "Merge",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Merge": {
+      "main": [
+        [
+          {
+            "node": "Calculate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Execute Workflow Trigger": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize & Validate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

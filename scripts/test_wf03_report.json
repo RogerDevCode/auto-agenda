@@ -1,0 +1,28 @@
+{
+  "test_suite": "WF 03 E2E Tests",
+  "timestamp": "2026-01-13T17:10:02.651602-03:00",
+  "duration_seconds": 9.713557,
+  "total_tests": 3,
+  "passed": 0,
+  "failed": 3,
+  "results": [
+    {
+      "test": "test_gcal_conflict_detection",
+      "status": "CRASHED",
+      "reason": "'list' object has no attribute 'get'",
+      "details": null
+    },
+    {
+      "test": "test_min_notice_enforcement",
+      "status": "CRASHED",
+      "reason": "'list' object has no attribute 'get'",
+      "details": null
+    },
+    {
+      "test": "test_response_structure",
+      "status": "CRASHED",
+      "reason": "'list' object has no attribute 'get'",
+      "details": null
+    }
+  ]
+}

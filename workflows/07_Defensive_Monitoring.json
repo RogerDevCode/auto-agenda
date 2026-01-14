@@ -1,0 +1,199 @@
+{
+  "name": "07_Defensive_Monitoring",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "schedule_monitor",
+      "name": "Schedule: Every Hour",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        240,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM validation_error_summary;",
+        "options": {}
+      },
+      "id": "check_validation_errors",
+      "name": "Postgres: Check Validation Errors",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        460,
+        300
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM dlq_unresolved LIMIT 10;",
+        "options": {}
+      },
+      "id": "check_dlq",
+      "name": "Postgres: Check DLQ",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        460,
+        500
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const validationErrors = $('Postgres: Check Validation Errors').all();\nconst dlqItems = $('Postgres: Check DLQ').all();\n\nconst hasIssues = validationErrors.length > 0 || dlqItems.length > 0;\n\nif (!hasIssues) {\n  return [{ json: { status: 'OK', message: 'No issues detected' } }];\n}\n\nconst report = {\n  status: 'ISSUES_DETECTED',\n  validation_errors: validationErrors.length,\n  dlq_items: dlqItems.length,\n  details: {\n    validation_errors: validationErrors.slice(0, 5),\n    dlq_items: dlqItems.slice(0, 5)\n  },\n  timestamp: new Date().toISOString()\n};\n\nreturn [{ json: report }];"
+      },
+      "id": "analyze_metrics",
+      "name": "Code: Analyze Metrics",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        680,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "has_issues",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "ISSUES_DETECTED",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "if_issues",
+      "name": "If: Has Issues?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        900,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "5391760292",
+        "text": "⚠️ *Alerta de Monitoreo Defensivo*\\n\\nSe detectaron problemas:\\n\\n• Errores de validación: {{ $json.validation_errors }}\\n• Items en DLQ: {{ $json.dlq_items }}\\n\\n_Revisa los logs para más detalles._",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "alert_admin",
+      "name": "Telegram: Alert Admin",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1120,
+        300
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Schedule: Every Hour": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Check Validation Errors",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Postgres: Check DLQ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Check Validation Errors": {
+      "main": [
+        [
+          {
+            "node": "Code: Analyze Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Check DLQ": {
+      "main": [
+        [
+          {
+            "node": "Code: Analyze Metrics",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Analyze Metrics": {
+      "main": [
+        [
+          {
+            "node": "If: Has Issues?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Has Issues?": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Alert Admin",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        []
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

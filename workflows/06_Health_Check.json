@@ -1,0 +1,145 @@
+{
+    "name": "06_Health_Check",
+    "active": true,
+    "nodes": [
+        {
+            "parameters": {
+                "httpMethod": "GET",
+                "path": "health",
+                "responseMode": "onReceived"
+            },
+            "id": "webhook_health",
+            "name": "Webhook: Health",
+            "type": "n8n-nodes-base.webhook",
+            "typeVersion": 1.1,
+            "position": [
+                240,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "SELECT 1 as db_check, NOW() as db_timestamp;",
+                "options": {}
+            },
+            "id": "check_db",
+            "name": "Postgres: Check DB",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.5,
+            "position": [
+                460,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "qH1L0vQH5JsbGTeR",
+                    "name": "AutoAgenda Postgres"
+                }
+            }
+        },
+        {
+            "parameters": {
+                "jsCode": "const dbCheck = $('Postgres: Check DB').first().json;\nconst status = dbCheck.db_check === 1 ? 'healthy' : 'unhealthy';\n\nreturn [{\n  json: {\n    status: status,\n    timestamp: new Date().toISOString(),\n    version: '3.0',\n    environment: 'production',\n    checks: {\n      database: dbCheck.db_check === 1 ? 'ok' : 'fail',\n      database_latency_ms: Date.now() - new Date(dbCheck.db_timestamp).getTime(),\n      workflows: 'ok'\n    },\n    uptime_seconds: process.uptime()\n  }\n}];"
+            },
+            "id": "build_response",
+            "name": "Code: Build Response",
+            "type": "n8n-nodes-base.code",
+            "typeVersion": 2,
+            "position": [
+                680,
+                300
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ $json }}",
+                "responseCode": 200
+            },
+            "id": "respond_healthy",
+            "name": "Respond: Health Status",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                900,
+                300
+            ]
+        },
+        {
+            "parameters": {},
+            "id": "error_trigger",
+            "name": "Error Trigger",
+            "type": "n8n-nodes-base.errorTrigger",
+            "typeVersion": 1,
+            "position": [
+                460,
+                500
+            ]
+        },
+        {
+            "parameters": {
+                "respondWith": "json",
+                "responseBody": "={{ { status: 'unhealthy', error: 'Database connection failed', timestamp: $now.toISO(), checks: { database: 'fail', workflows: 'unknown' } } }}",
+                "responseCode": 503
+            },
+            "id": "respond_unhealthy",
+            "name": "Respond: Unhealthy",
+            "type": "n8n-nodes-base.respondToWebhook",
+            "typeVersion": 1,
+            "position": [
+                680,
+                500
+            ]
+        }
+    ],
+    "connections": {
+        "Webhook: Health": {
+            "main": [
+                [
+                    {
+                        "node": "Postgres: Check DB",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Postgres: Check DB": {
+            "main": [
+                [
+                    {
+                        "node": "Code: Build Response",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Code: Build Response": {
+            "main": [
+                [
+                    {
+                        "node": "Respond: Health Status",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        },
+        "Error Trigger": {
+            "main": [
+                [
+                    {
+                        "node": "Respond: Unhealthy",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "settings": {
+        "executionOrder": "v1"
+    }
+}

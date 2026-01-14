@@ -1,0 +1,68 @@
+{
+    "name": "99_Keep_Alive",
+    "nodes": [
+        {
+            "parameters": {
+                "rule": {
+                    "interval": [
+                        {
+                            "field": "cronExpression",
+                            "expression": "0 */6 * * *"
+                        }
+                    ]
+                }
+            },
+            "name": "Schedule: Daily",
+            "type": "n8n-nodes-base.scheduleTrigger",
+            "typeVersion": 1,
+            "position": [
+                200,
+                300
+            ],
+            "credentials": {}
+        },
+        {
+            "parameters": {
+                "operation": "executeQuery",
+                "query": "SELECT NOW() as server_time, version() as pg_version;",
+                "additionalFields": {}
+            },
+            "name": "Postgres: Ping",
+            "type": "n8n-nodes-base.postgres",
+            "typeVersion": 2.3,
+            "position": [
+                400,
+                300
+            ],
+            "credentials": {
+                "postgres": {
+                    "id": "AutoAgenda Postgres",
+                    "name": "AutoAgenda Postgres"
+                }
+            }
+        }
+    ],
+    "connections": {
+        "Schedule: Daily": {
+            "main": [
+                [
+                    {
+                        "node": "Postgres: Ping",
+                        "type": "main",
+                        "index": 0
+                    }
+                ]
+            ]
+        }
+    },
+    "pinData": {},
+    "settings": {
+        "executionOrder": "v1"
+    },
+    "staticData": null,
+    "meta": {
+        "templateCredsSetupCompleted": true,
+        "instanceId": "2498a5873e9e7997621f19aa18febf20755921f48573d014a16ac286a56de675"
+    },
+    "credentials": {}
+}

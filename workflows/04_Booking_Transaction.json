@@ -1,0 +1,378 @@
+{
+  "name": "04_Booking_Transaction",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "booking",
+        "responseMode": "lastNode",
+        "responseData": "allItemData"
+      },
+      "id": "webhook-node",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        4000,
+        500
+      ],
+      "webhookId": "booking-final"
+    },
+    {
+      "parameters": {
+        "jsCode": "const rawInput = $input.all()[0].json || {};\nconst inputData = rawInput.body || rawInput;\nreturn [{ json: { ...inputData } }];"
+      },
+      "name": "Normalize",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4250,
+        500
+      ],
+      "id": "normalize-id"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, name, email, google_calendar_id, tenant_id FROM professionals WHERE id = $1::uuid AND (telegram_id = $2::bigint OR public_booking_enabled = true);",
+        "options": {
+          "queryReplacement": "={{ [$json.professional_id, parseInt($json.telegram_id || '0')] }}"
+        }
+      },
+      "name": "Get Config",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        4500,
+        500
+      ],
+      "id": "pg-config-id",
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ $json.id }}",
+              "operator": {
+                "type": "string",
+                "operation": "exists"
+              }
+            }
+          ]
+        }
+      },
+      "name": "If: Prof Found?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        4750,
+        500
+      ],
+      "id": "if-prof-id"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COUNT(*) as conflict_count FROM appointments WHERE professional_id = $1::uuid AND status IN ('confirmed', 'pending') AND ((start_time < $3::timestamptz AND end_time > $2::timestamptz)) AND deleted_at IS NULL;",
+        "options": {
+          "queryReplacement": "={{ [ $('Normalize').first().json.professional_id, $('Normalize').first().json.start_time, $('Normalize').first().json.end_date || $('Normalize').first().json.end_time] }}"
+        }
+      },
+      "name": "Check Conflict",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5000,
+        600
+      ],
+      "id": "check-conflict-id",
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "conditions": [
+            {
+              "leftValue": "={{ parseInt($json.conflict_count) }}",
+              "rightValue": 0,
+              "operator": {
+                "type": "number",
+                "operation": "equals"
+              }
+            }
+          ]
+        }
+      },
+      "name": "If: No Conflict?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        5250,
+        600
+      ],
+      "id": "if-conflict-id"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO appointments (tenant_id, professional_id, user_id, service_id, start_time, end_time, status) VALUES ($1::uuid, $2::uuid, $3::uuid, $4::uuid, $5::timestamptz, $6::timestamptz, 'confirmed') RETURNING id, start_time, end_time, status;",
+        "options": {
+          "queryReplacement": "={{ [ $('Get Config').first().json.tenant_id, $('Normalize').first().json.professional_id, $('Normalize').first().json.user_id, $('Normalize').first().json.service_id, $('Normalize').first().json.start_time, $('Normalize').first().json.end_time ] }}"
+        }
+      },
+      "name": "Create Booking",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        5500,
+        700
+      ],
+      "id": "create-booking-id",
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ 'https://www.googleapis.com/calendar/v3/calendars/' + ($node['Get Config'].first().json.google_calendar_id || 'primary') + '/events' }}",
+        "authentication": "predefinedCredentialType",
+        "nodeCredentialType": "googleCalendarOAuth2Api",
+        "sendBody": true,
+        "bodyParameters": {
+          "parameters": [
+            {
+              "name": "summary",
+              "value": "={{ $('Normalize').first().json.event_title || 'Cita AutoAgenda' }}"
+            },
+            {
+              "name": "start",
+              "value": "={{ { \"dateTime\": $('Normalize').first().json.start_time } }}"
+            },
+            {
+              "name": "end",
+              "value": "={{ { \"dateTime\": $('Normalize').first().json.end_time } }}"
+            }
+          ]
+        }
+      },
+      "name": "GCal Create",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.1,
+      "position": [
+        5750,
+        700
+      ],
+      "id": "gcal-create-id",
+      "credentials": {
+        "googleCalendarOAuth2Api": {
+          "id": "XqQSt3whzQJtRNhO",
+          "name": "Google Calendar account"
+        }
+      },
+      "continueOnFail": true
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { status: 'SUCCESS', booking_id: $('Create Booking').first().json.id } }];"
+      },
+      "name": "Final Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6000,
+        700
+      ],
+      "id": "response-id"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "status",
+              "name": "status",
+              "value": "ERROR",
+              "type": "string"
+            },
+            {
+              "id": "error_code",
+              "name": "error_code",
+              "value": "PROFESSIONAL_NOT_FOUND",
+              "type": "string"
+            },
+            {
+              "id": "message",
+              "name": "message",
+              "value": "Profesional no disponible o inexistente",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "Error: Not Found",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        5000,
+        400
+      ],
+      "id": "err-notfound-id"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "status",
+              "name": "status",
+              "value": "ERROR",
+              "type": "string"
+            },
+            {
+              "id": "error_code",
+              "name": "error_code",
+              "value": "CONFLICT",
+              "type": "string"
+            },
+            {
+              "id": "message",
+              "name": "message",
+              "value": "Horario ya ocupado",
+              "type": "string"
+            }
+          ]
+        }
+      },
+      "name": "Error: Conflict",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        5500,
+        500
+      ],
+      "id": "err-conflict-id"
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [
+          {
+            "node": "Normalize",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalize": {
+      "main": [
+        [
+          {
+            "node": "Get Config",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Config": {
+      "main": [
+        [
+          {
+            "node": "If: Prof Found?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Prof Found?": {
+      "main": [
+        [
+          {
+            "node": "Check Conflict",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error: Not Found",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Check Conflict": {
+      "main": [
+        [
+          {
+            "node": "If: No Conflict?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: No Conflict?": {
+      "main": [
+        [
+          {
+            "node": "Create Booking",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Error: Conflict",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Create Booking": {
+      "main": [
+        [
+          {
+            "node": "GCal Create",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GCal Create": {
+      "main": [
+        [
+          {
+            "node": "Final Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  }
+}

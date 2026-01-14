@@ -1,0 +1,682 @@
+{
+  "name": "01_Telegram_Gateway",
+  "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "telegram",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Telegram Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ],
+      "webhookId": "telegram-inbound"
+    },
+    {
+      "parameters": {
+        "jsCode": "/**\n * Defensive Programming Utilities\n * Comprehensive validation and safety functions for n8n workflows\n */\n\n// ============================================================================\n// TYPE VALIDATION\n// ============================================================================\n\nfunction validateTelegramId(raw) {\n    if (raw === null || raw === undefined) {\n        throw new Error('telegram_id is required');\n    }\n    \n    const id = typeof raw === 'string' ? parseInt(raw, 10) : raw;\n    \n    if (!Number.isInteger(id) || id <= 0 || id > 9999999999) {\n        throw new Error(`Invalid telegram_id: ${raw}`);\n    }\n    \n    return id;\n}\n\nfunction validateUUID(value, fieldName = 'UUID') {\n    const uuidRegex = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;\n    \n    if (!value) {\n        throw new Error(`${fieldName} is required`);\n    }\n    \n    if (typeof value !== 'string' || !uuidRegex.test(value)) {\n        throw new Error(`${fieldName} must be a valid UUID v4. Got: ${value}`);\n    }\n    \n    return value;\n}\n\nfunction validateEnum(value, allowedValues, fieldName = 'value') {\n    if (!allowedValues.includes(value)) {\n        throw new Error(\n            `${fieldName} must be one of: ${allowedValues.join(', ')}. Got: ${value}`\n        );\n    }\n    return value;\n}\n\n// ============================================================================\n// RANGE VALIDATION\n// ============================================================================\n\nfunction validateDateRange(start, end, options = {}) {\n    const {\n        allowPast = false,\n        maxRangeDays = 90,\n        timezone = 'America/Santiago'\n    } = options;\n    \n    const now = new Date();\n    const startDate = new Date(start);\n    const endDate = new Date(end);\n    \n    // Validar formato\n    if (isNaN(startDate.getTime())) {\n        throw new Error(`Invalid start_date format: ${start}`);\n    }\n    \n    if (isNaN(endDate.getTime())) {\n        throw new Error(`Invalid end_date format: ${end}`);\n    }\n    \n    // Validar fechas pasadas\n    if (!allowPast && startDate < now) {\n        throw new Error('start_date cannot be in the past');\n    }\n    \n    // Validar orden\n    if (startDate >= endDate) {\n        throw new Error('start_date must be before end_date');\n    }\n    \n    // Validar rango máximo\n    const rangeDays = (endDate - startDate) / (1000 * 60 * 60 * 24);\n    if (rangeDays > maxRangeDays) {\n        throw new Error(`Date range cannot exceed ${maxRangeDays} days. Got: ${rangeDays.toFixed(1)} days`);\n    }\n    \n    return { startDate, endDate, rangeDays };\n}\n\nfunction validateNumericRange(value, min, max, fieldName = 'value') {\n    const num = typeof value === 'string' ? parseFloat(value) : value;\n    \n    if (isNaN(num)) {\n        throw new Error(`${fieldName} must be a number. Got: ${value}`);\n    }\n    \n    if (num < min || num > max) {\n        throw new Error(`${fieldName} must be between ${min} and ${max}. Got: ${num}`);\n    }\n    \n    return num;\n}\n\n// ============================================================================\n// STRING SANITIZATION\n// ============================================================================\n\nfunction sanitizeString(input, maxLength = 255) {\n    if (input === null || input === undefined) {\n        return '';\n    }\n    \n    if (typeof input !== 'string') {\n        input = String(input);\n    }\n    \n    return input\n        .trim()\n        .substring(0, maxLength)\n        .replace(/[<>\\\"'`]/g, '')  // XSS prevention\n        .replace(/[\\x00-\\x1F\\x7F]/g, '')  // Control characters\n        .replace(/[\\u0000-\\u001F\\u007F-\\u009F]/g, '');  // Unicode control chars\n}\n\nfunction sanitizeRUT(rut) {\n    if (!rut) return null;\n    \n    // Remove all non-alphanumeric except hyphen\n    return String(rut)\n        .toUpperCase()\n        .replace(/[^0-9K-]/g, '')\n        .substring(0, 12);  // Max length for Chilean RUT\n}\n\n// ============================================================================\n// NULL SAFETY\n// ============================================================================\n\nfunction safeGet(obj, path, defaultValue = null) {\n    if (!obj || typeof obj !== 'object') {\n        return defaultValue;\n    }\n    \n    const keys = path.split('.');\n    let result = obj;\n    \n    for (const key of keys) {\n        if (result === null || result === undefined || typeof result !== 'object') {\n            return defaultValue;\n        }\n        result = result[key];\n    }\n    \n    return result !== undefined ? result : defaultValue;\n}\n\nfunction ensureArray(value) {\n    if (Array.isArray(value)) {\n        return value;\n    }\n    \n    if (value === null || value === undefined) {\n        return [];\n    }\n    \n    return [value];\n}\n\nfunction firstOrDefault(array, defaultValue = null) {\n    if (!Array.isArray(array) || array.length === 0) {\n        return defaultValue;\n    }\n    return array[0];\n}\n\n// ============================================================================\n// SCHEMA VALIDATION\n// ============================================================================\n\nfunction validateAgainstSchema(data, schema) {\n    const errors = [];\n    const validated = {};\n    \n    for (const [field, rules] of Object.entries(schema)) {\n        const value = data[field];\n        \n        // Check required\n        if (rules.required && (value === null || value === undefined || value === '')) {\n            errors.push(`${field} is required`);\n            continue;\n        }\n        \n        // Skip validation if not required and empty\n        if (!rules.required && (value === null || value === undefined || value === '')) {\n            validated[field] = rules.default !== undefined ? rules.default : null;\n            continue;\n        }\n        \n        // Type validation\n        if (rules.type) {\n            try {\n                switch (rules.type) {\n                    case 'uuid':\n                        validated[field] = validateUUID(value, field);\n                        break;\n                    case 'integer':\n                        validated[field] = validateNumericRange(\n                            value,\n                            rules.min ?? -Infinity,\n                            rules.max ?? Infinity,\n                            field\n                        );\n                        break;\n                    case 'string':\n                        validated[field] = sanitizeString(value, rules.maxLength ?? 255);\n                        break;\n                    case 'datetime':\n                        const date = new Date(value);\n                        if (isNaN(date.getTime())) {\n                            throw new Error(`Invalid datetime format`);\n                        }\n                        validated[field] = date.toISOString();\n                        break;\n                    case 'enum':\n                        validated[field] = validateEnum(value, rules.values, field);\n                        break;\n                    default:\n                        validated[field] = value;\n                }\n            } catch (error) {\n                errors.push(`${field}: ${error.message}`);\n                continue;\n            }\n        }\n        \n        // Custom validation\n        if (rules.validate && typeof rules.validate === 'function') {\n            try {\n                if (!rules.validate(validated[field], validated)) {\n                    errors.push(`${field} failed custom validation`);\n                }\n            } catch (error) {\n                errors.push(`${field}: ${error.message}`);\n            }\n        }\n    }\n    \n    if (errors.length > 0) {\n        return {\n            valid: false,\n            errors: errors,\n            data: null\n        };\n    }\n    \n    return {\n        valid: true,\n        errors: [],\n        data: validated\n    };\n}\n\n// ============================================================================\n// ERROR HANDLING\n// ============================================================================\n\nfunction safeExecute(fn, context = 'Unknown', options = {}) {\n    const { logErrors = true, rethrow = false } = options;\n    \n    try {\n        const result = fn();\n        return {\n            success: true,\n            data: result,\n            error: null\n        };\n    } catch (error) {\n        if (logErrors) {\n            console.error(`[${context}] Error:`, error.message);\n            console.error('Stack:', error.stack);\n        }\n        \n        const errorResponse = {\n            success: false,\n            data: null,\n            error: {\n                code: 'EXECUTION_ERROR',\n                message: error.message,\n                context: context,\n                timestamp: new Date().toISOString()\n            }\n        };\n        \n        if (rethrow) {\n            throw error;\n        }\n        \n        return errorResponse;\n    }\n}\n\n// ============================================================================\n// LOGGING\n// ============================================================================\n\nfunction logValidationError(field, value, error, metadata = {}) {\n    const logEntry = {\n        type: 'VALIDATION_ERROR',\n        field: field,\n        value: String(value).substring(0, 100),  // Truncate for safety\n        error: error,\n        metadata: metadata,\n        timestamp: new Date().toISOString()\n    };\n    \n    console.error('[VALIDATION]', JSON.stringify(logEntry));\n    \n    return logEntry;\n}\n\n// ============================================================================\n// EXPORTS (for n8n Code nodes)\n// ============================================================================\n\n// Usage in n8n:\n// Copy this entire file content into a Code node\n// Then call functions like:\n// const telegramId = validateTelegramId($json.telegram_id);\n// const uuid = validateUUID($json.user_id, 'user_id');\n// const sanitized = sanitizeString($json.text_content);\n\n\n// ============================================================================\n// GATEWAY INPUT VALIDATION\n// ============================================================================\n\nconst inputData = $input.all()[0].json;\nconst body = inputData.body || inputData;\n\n// Generate correlation ID for request tracing\nconst correlationId = `${Date.now()}-${Math.random().toString(36).substr(2, 9)}`;\nconst requestTimestamp = new Date().toISOString();\n\n\nconst message = body.message;\nconst callback = body.callback_query;\n\nlet type = 'unknown';\nlet telegram_id = 0;\nlet text_content = '';\nlet action_data = '';\nlet user_name = '';\nlet chat_id = 0;\n\nif (callback && callback.from) {\n    type = 'callback';\n    telegram_id = parseInt(callback.from.id, 10) || 0;\n    chat_id = callback.message && callback.message.chat ? parseInt(callback.message.chat.id, 10) : telegram_id;\n    const firstName = String(callback.from.first_name || '').replace(/[<>\"']/g, '');\n    const lastName = String(callback.from.last_name || '').replace(/[<>\"']/g, '');\n    user_name = `${firstName} ${lastName}`.trim();\n    action_data = String(callback.data || '').substring(0, 200).replace(/[';\"\\\\]/g, '');\n    text_content = callback.message && callback.message.text ? String(callback.message.text).substring(0, 4096) : '';\n} else if (message && message.from) {\n    telegram_id = parseInt(message.from.id, 10) || 0;\n    chat_id = message.chat ? parseInt(message.chat.id, 10) : telegram_id;\n    const firstName = String(message.from.first_name || '').replace(/[<>\"']/g, '');\n    const lastName = String(message.from.last_name || '').replace(/[<>\"']/g, '');\n    user_name = `${firstName} ${lastName}`.trim();\n    text_content = String(message.text || '').substring(0, 4096);\n    type = text_content.startsWith('/') ? 'command' : 'text';\n} else {\n    return [{ json: {\n        correlation_id: correlationId,\n        request_timestamp: requestTimestamp, error: 'INVALID_PAYLOAD', telegram_id: '0', type: 'unknown' } }];\n}\n\nreturn [{ json: {\n        correlation_id: correlationId,\n        request_timestamp: requestTimestamp, telegram_id: telegram_id.toString(), chat_id: chat_id.toString(), user_name: user_name, type: type, text_content: text_content, action_data: action_data, raw_update_id: body.update_id || 0 } }];\n\n\n// Validate normalized output\nconst validation = safeExecute(() => {\n    validateTelegramId(telegram_id);\n    \n    if (type === 'unknown') {\n        throw new Error('Could not determine message type');\n    }\n    \n    return true;\n}, 'Gateway Input Validation');\n\nif (!validation.success) {\n    return [{\n        json: {\n            error: 'INVALID_INPUT',\n            message: validation.error.message,\n            telegram_id: '0',\n            type: 'error'\n        }\n    }];\n}\n"
+      },
+      "id": "normalize",
+      "name": "Code: Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "SJmdilLwF2IV7X9l",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "telegram_id": "={{ $json.telegram_id }}",
+            "text_content": "={{ $json.text_content }}",
+            "correlation_id": "={{ $json.correlation_id }}"
+          }
+        }
+      },
+      "id": "firewall",
+      "name": "Exec: Security Firewall",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "sec_check",
+              "leftValue": "={{ $json.security_status }}",
+              "rightValue": "PASSED",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check_security",
+      "name": "If: Security Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = $('Code: Normalize Input').first().json;\nconst security = $input.first().json;\nreturn [{ json: { ...data, ...security } }];\n"
+      },
+      "id": "merge_context",
+      "name": "Code: Merge Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = $input.first().json;\nconst type = data.type;\nif (type === 'command') return [ [{ json: data }], [] ];\nif (type === 'callback') return [ [], [{ json: data }] ];\nreturn [ [], [] ];\n"
+      },
+      "id": "router_type",
+      "name": "Switch: Type",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst context = $input.first().json;\nconst command = context.text_content.toLowerCase().trim().split(' ')[0];\nconst commands = { '/start': 'welcome', '/help': 'help', '/ayuda': 'help', '/disponibilidad': 'check_availability', '/reservar': 'check_availability' };\nconst intent = commands[command] || 'unknown';\nreturn [{ json: { ...context, intent: intent } }];\n"
+      },
+      "id": "parse_command",
+      "name": "Code: Parse Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = $input.first().json;\nconst intent = data.intent;\nif (intent === 'welcome') return [ [{ json: data }], [], [], [] ];\nif (intent === 'help') return [ [], [{ json: data }], [], [] ];\nif (intent === 'check_availability') return [ [], [], [{ json: data }], [] ];\nreturn [ [], [], [], [{ json: data }] ];\n"
+      },
+      "id": "router_command",
+      "name": "Switch: Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "👋 *¡Hola! Soy AutoAgenda.*\n\nPuedo ayudarte a gestionar tus citas de manera rápida y segura.\n\nEscribe /ayuda para ver qué puedo hacer.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "msg_welcome",
+      "name": "Telegram: Welcome",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2000,
+        100
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "🤖 *Menú de Ayuda*\n\n🔹 /disponibilidad - Ver próximos horarios libres\n🔹 /misreservas - Consultar tus citas\n🔹 /ayuda - Mostrar este mensaje",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "msg_help",
+      "name": "Telegram: Help",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2000,
+        260
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst context = $input.first().json;\n\n// Try to get user's default professional from DB\n// If not set, use the first available professional (fallback)\nconst PROFESSIONAL_ID = '2eebc9bc-c2f8-46f8-9e78-7da0909fcca4'; // TODO: Fetch from users.default_professional_id\n\n// Calculate for tomorrow\nconst d = new Date();\nd.setDate(d.getDate() + 1); \nconst targetDate = d.toISOString().split('T')[0];\n\nreturn [{\n    json: {\n        professional_id: PROFESSIONAL_ID, \n        telegram_id: context.telegram_id,\n        chat_id: context.chat_id,\n        start_date: targetDate,\n        end_date: targetDate\n    }\n}];\n"
+      },
+      "id": "prep_avail",
+      "name": "Code: Prep Availability",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "c7Xlz-N2aAA2YENP5nGQg",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "professional_id": "={{ $json.professional_id }}",
+            "telegram_id": "={{ $json.telegram_id }}",
+            "start_date": "={{ $json.start_date }}",
+            "end_date": "={{ $json.end_date }}",
+            "correlation_id": "={{ $json.correlation_id }}"
+          }
+        }
+      },
+      "id": "exec_avail",
+      "name": "Exec: Availability Engine",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        2220,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst availData = $input.first().json;\nconst context = $('Code: Parse Command').first().json;\n\nif (availData.error || !availData.slots || availData.slots.length === 0) {\n    return [{ json: { chat_id: context.chat_id, text: \"😔 No encontré horarios para mañana. Intenta otro día.\", reply_markup: {} } }];\n}\n\nconst slots = availData.slots.slice(0, 8);\nconst buttons = slots.map(slot => {\n    // Payload: book|START_ISO|END_ISO\n    const payload = `book|${slot.start}|${slot.end}`;\n    return { text: `🕒 ${slot.time}`, callback_data: payload };\n});\n\nconst keyboard = [];\nfor (let i = 0; i < buttons.length; i += 2) {\n    keyboard.push(buttons.slice(i, i + 2));\n}\n\nreturn [{\n    json: {\n        chat_id: context.chat_id,\n        text: `📅 *Horarios para ${availData.slots[0].date}*\nSelecciona para reservar:`,\n        reply_markup: { inline_keyboard: keyboard }\n    }\n}];\n"
+      },
+      "id": "fmt_buttons",
+      "name": "Code: Format Buttons",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2440,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "={{ $json.reply_markup }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "send_buttons",
+      "name": "Telegram: Send Slots",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2660,
+        420
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// ============================================================================\n// ARRAY SAFETY PATTERNS\n// ============================================================================\n\nfunction safeFirst(array, defaultValue = null) {\n    if (!Array.isArray(array) || array.length === 0) {\n        return defaultValue;\n    }\n    return array[0];\n}\n\nfunction safeGet(obj, path, defaultValue = null) {\n    if (!obj || typeof obj !== 'object') return defaultValue;\n    const keys = path.split('.');\n    let result = obj;\n    for (const key of keys) {\n        if (result === null || result === undefined || typeof result !== 'object') {\n            return defaultValue;\n        }\n        result = result[key];\n    }\n    return result !== undefined ? result : defaultValue;\n}\n\n// ============================================================================\n// CALLBACK PROCESSING WITH NULL SAFETY\n// ============================================================================\n\nconst context = $input.first()?.json;\n\n// EDGE CASE: No context\nif (!context) {\n    return [{\n        json: {\n            action: 'error',\n            error: 'NO_CONTEXT',\n            message: 'No se recibió contexto de callback'\n        }\n    }];\n}\n\n// Get user data with null safety\nconst userResult = $('Postgres: Get User ID').all();\nconst user = safeFirst(userResult)?.json;\n\n// EDGE CASE: User not found\nif (!user || !user.id) {\n    return [{\n        json: {\n            action: 'error',\n            error: 'USER_NOT_FOUND',\n            message: 'Usuario no encontrado',\n            chat_id: safeGet(context, 'chat_id', 0)\n        }\n    }];\n}\n\nconst data = safeGet(context, 'action_data', '');\nconst parts = data.split('|');\n\n// EDGE CASE: Invalid callback data format\nif (parts[0] === 'book' && parts.length === 3) {\n    return [{\n        json: {\n            action: 'book',\n            user_id: user.id,\n            professional_id: safeGet(user, 'professional_id', '2eebc9bc-c2f8-46f8-9e78-7da0909fcca4'),\n            service_id: '0833b301-4b02-44f4-92a4-f862575f5f6c',\n            start_time: parts[1],\n            end_time: parts[2],\n            chat_id: safeGet(context, 'chat_id', 0),\n            telegram_id: safeGet(context, 'telegram_id', 0)\n        }\n    }];\n}\n\n// EDGE CASE: Unknown action\nreturn [{\n    json: {\n        action: 'unknown',\n        error: 'INVALID_CALLBACK_FORMAT',\n        message: 'Formato de callback inválido',\n        chat_id: safeGet(context, 'chat_id', 0),\n        received_data: data\n    }\n}];\n"
+      },
+      "id": "proc_callback",
+      "name": "Code: Process Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is_book",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "book",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check_action",
+      "name": "If: Action is Book?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "ZjW2rAm1rMJoBLZfzKqb2",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "user_id": "={{ $json.user_id }}",
+            "professional_id": "={{ $json.professional_id }}",
+            "service_id": "={{ $json.service_id }}",
+            "start_time": "={{ $json.start_time }}",
+            "end_time": "={{ $json.end_time }}",
+            "correlation_id": "={{ $json.correlation_id }}"
+          }
+        }
+      },
+      "id": "exec_booking",
+      "name": "Exec: Booking Transaction",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst result = $input.first().json;\nconst context = $('Code: Process Callback').first().json;\n\nlet message = \"\";\nif (result.status === 'SUCCESS') {\n    message = `✅ *¡Reserva Confirmada!*\n\n🆔 ID: \n${result.booking_id}\n🗓 ${result.time.start}`;\n} else {\n    message = `❌ *Error al reservar*\n\n${result.message || 'Intenta nuevamente'}`;\n}\n\nreturn [{ json: { chat_id: context.chat_id, text: message } }];\n"
+      },
+      "id": "fmt_booking",
+      "name": "Code: Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "send_confirm",
+      "name": "Telegram: Send Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2440,
+        560
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "⛔ *Acceso Bloqueado*\n\nTu cuenta no tiene permisos o ha sido restringida por violaciones repetidas.\n\n_Contacta al administrador para más información._",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "msg_block",
+      "name": "Telegram: Blocked",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        600
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "error_handler",
+      "name": "Error Trigger",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        660,
+        800
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $('Code: Normalize Input').first().json.chat_id || '0' }}",
+        "text": "⚠️ *Error del Sistema*\n\nOcurrió un problema temporal. Intenta nuevamente en unos minutos.\n\n_Si el problema persiste, contacta al soporte._",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "error_notify",
+      "name": "Telegram: System Error",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        880,
+        800
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, telegram_id, name FROM users WHERE telegram_id = $1::bigint;",
+        "options": {
+          "queryReplacement": "={{ [parseInt($json.telegram_id)] }}"
+        }
+      },
+      "id": "get_user",
+      "name": "Postgres: Get User ID",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.5,
+      "position": [
+        1760,
+        560
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "qH1L0vQH5JsbGTeR",
+          "name": "AutoAgenda Postgres"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { status: 'OK', processed: true, timestamp: $now.toISO() } }}"
+      },
+      "id": "respond_webhook",
+      "name": "Respond: 200 OK",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [
+        2900,
+        400
+      ]
+    }
+  ],
+  "connections": {
+    "Telegram Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Exec: Security Firewall",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec: Security Firewall": {
+      "main": [
+        [
+          {
+            "node": "If: Security Passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Security Passed?": {
+      "main": [
+        [
+          {
+            "node": "Code: Merge Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Merge Context": {
+      "main": [
+        [
+          {
+            "node": "Switch: Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: Type": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Command",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Process Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Switch: Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: Command": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Welcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Help",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Prep Availability",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prep Availability": {
+      "main": [
+        [
+          {
+            "node": "Exec: Availability Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec: Availability Engine": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Buttons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Buttons": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Send Slots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Process Callback": {
+      "main": [
+        [
+          {
+            "node": "Postgres: Get User ID",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "If: Action is Book?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Action is Book?": {
+      "main": [
+        [
+          {
+            "node": "Exec: Booking Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec: Booking Transaction": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Response": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Send Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Error Trigger": {
+      "main": [
+        [
+          {
+            "node": "Telegram: System Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Postgres: Get User ID": {
+      "main": [
+        [
+          {
+            "node": "If: Action is Book?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

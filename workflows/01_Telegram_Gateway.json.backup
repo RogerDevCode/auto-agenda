@@ -1,0 +1,580 @@
+{
+  "name": "01_Telegram_Gateway", "active": true,
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "telegram",
+        "options": {}
+      },
+      "id": "webhook",
+      "name": "Telegram Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [
+        220,
+        400
+      ],
+      "webhookId": "telegram-inbound"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst inputData = $input.all()[0].json;\nconst body = inputData.body || inputData;\nconst message = body.message;\nconst callback = body.callback_query;\n\nlet type = 'unknown';\nlet telegram_id = 0;\nlet text_content = '';\nlet action_data = '';\nlet user_name = '';\nlet chat_id = 0;\n\nif (callback && callback.from) {\n    type = 'callback';\n    telegram_id = parseInt(callback.from.id, 10) || 0;\n    chat_id = callback.message && callback.message.chat ? parseInt(callback.message.chat.id, 10) : telegram_id;\n    const firstName = String(callback.from.first_name || '').replace(/[<>\"']/g, '');\n    const lastName = String(callback.from.last_name || '').replace(/[<>\"']/g, '');\n    user_name = `${firstName} ${lastName}`.trim();\n    action_data = String(callback.data || '').substring(0, 200).replace(/[';\"\\\\]/g, '');\n    text_content = callback.message && callback.message.text ? String(callback.message.text).substring(0, 4096) : '';\n} else if (message && message.from) {\n    telegram_id = parseInt(message.from.id, 10) || 0;\n    chat_id = message.chat ? parseInt(message.chat.id, 10) : telegram_id;\n    const firstName = String(message.from.first_name || '').replace(/[<>\"']/g, '');\n    const lastName = String(message.from.last_name || '').replace(/[<>\"']/g, '');\n    user_name = `${firstName} ${lastName}`.trim();\n    text_content = String(message.text || '').substring(0, 4096);\n    type = text_content.startsWith('/') ? 'command' : 'text';\n} else {\n    return [{ json: { error: 'INVALID_PAYLOAD', telegram_id: '0', type: 'unknown' } }];\n}\n\nreturn [{ json: { telegram_id: telegram_id.toString(), chat_id: chat_id.toString(), user_name: user_name, type: type, text_content: text_content, action_data: action_data, raw_update_id: body.update_id || 0 } }];\n"
+      },
+      "id": "normalize",
+      "name": "Code: Normalize Input",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "SJmdilLwF2IV7X9l",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "telegram_id": "={{ $json.telegram_id }}",
+            "text_content": "={{ $json.text_content }}"
+          }
+        }
+      },
+      "id": "firewall",
+      "name": "Exec: Security Firewall",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        660,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "sec_check",
+              "leftValue": "={{ $json.security_status }}",
+              "rightValue": "PASSED",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check_security",
+      "name": "If: Security Passed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        880,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = $('Code: Normalize Input').first().json;\nconst security = $input.first().json;\nreturn [{ json: { ...data, ...security } }];\n"
+      },
+      "id": "merge_context",
+      "name": "Code: Merge Context",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = $input.first().json;\nconst type = data.type;\nif (type === 'command') return [ [{ json: data }], [] ];\nif (type === 'callback') return [ [], [{ json: data }] ];\nreturn [ [], [] ];\n"
+      },
+      "id": "router_type",
+      "name": "Switch: Type",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst context = $input.first().json;\nconst command = context.text_content.toLowerCase().trim().split(' ')[0];\nconst commands = { '/start': 'welcome', '/help': 'help', '/ayuda': 'help', '/disponibilidad': 'check_availability', '/reservar': 'check_availability' };\nconst intent = commands[command] || 'unknown';\nreturn [{ json: { ...context, intent: intent } }];\n"
+      },
+      "id": "parse_command",
+      "name": "Code: Parse Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst data = $input.first().json;\nconst intent = data.intent;\nif (intent === 'welcome') return [ [{ json: data }], [], [], [] ];\nif (intent === 'help') return [ [], [{ json: data }], [], [] ];\nif (intent === 'check_availability') return [ [], [], [{ json: data }], [] ];\nreturn [ [], [], [], [{ json: data }] ];\n"
+      },
+      "id": "router_command",
+      "name": "Switch: Command",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "\ud83d\udc4b *\u00a1Hola! Soy AutoAgenda.*\n\nPuedo ayudarte a gestionar tus citas de manera r\u00e1pida y segura.\n\nEscribe /ayuda para ver qu\u00e9 puedo hacer.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "msg_welcome",
+      "name": "Telegram: Welcome",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2000,
+        100
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "\ud83e\udd16 *Men\u00fa de Ayuda*\n\n\ud83d\udd39 /disponibilidad - Ver pr\u00f3ximos horarios libres\n\ud83d\udd39 /misreservas - Consultar tus citas\n\ud83d\udd39 /ayuda - Mostrar este mensaje",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "msg_help",
+      "name": "Telegram: Help",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2000,
+        260
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst context = $input.first().json;\nconst PROFESSIONAL_ID = '2eebc9bc-c2f8-46f8-9e78-7da0909fcca4'; \n\n// Calculate for tomorrow\nconst d = new Date();\nd.setDate(d.getDate() + 1); \nconst targetDate = d.toISOString().split('T')[0];\n\nreturn [{\n    json: {\n        professional_id: PROFESSIONAL_ID, \n        telegram_id: context.telegram_id,\n        chat_id: context.chat_id,\n        start_date: targetDate,\n        end_date: targetDate\n    }\n}];\n"
+      },
+      "id": "prep_avail",
+      "name": "Code: Prep Availability",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2000,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "c7Xlz-N2aAA2YENP5nGQg",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "professional_id": "={{ $json.professional_id }}",
+            "telegram_id": "={{ $json.telegram_id }}",
+            "start_date": "={{ $json.start_date }}",
+            "end_date": "={{ $json.end_date }}"
+          }
+        }
+      },
+      "id": "exec_avail",
+      "name": "Exec: Availability Engine",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        2220,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst availData = $input.first().json;\nconst context = $('Code: Parse Command').first().json;\n\nif (availData.error || !availData.slots || availData.slots.length === 0) {\n    return [{ json: { chat_id: context.chat_id, text: \"\ud83d\ude14 No encontr\u00e9 horarios para ma\u00f1ana. Intenta otro d\u00eda.\", reply_markup: {} } }];\n}\n\nconst slots = availData.slots.slice(0, 8);\nconst buttons = slots.map(slot => {\n    // Payload: book|START_ISO|END_ISO\n    const payload = `book|${slot.start}|${slot.end}`;\n    return { text: `\ud83d\udd52 ${slot.time}`, callback_data: payload };\n});\n\nconst keyboard = [];\nfor (let i = 0; i < buttons.length; i += 2) {\n    keyboard.push(buttons.slice(i, i + 2));\n}\n\nreturn [{\n    json: {\n        chat_id: context.chat_id,\n        text: `\ud83d\udcc5 *Horarios para ${availData.slots[0].date}*\nSelecciona para reservar:`,\n        reply_markup: { inline_keyboard: keyboard }\n    }\n}];\n"
+      },
+      "id": "fmt_buttons",
+      "name": "Code: Format Buttons",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2440,
+        420
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "replyMarkup": "={{ $json.reply_markup }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "send_buttons",
+      "name": "Telegram: Send Slots",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2660,
+        420
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst context = $input.first().json;\nconst data = context.action_data || '';\nconst parts = data.split('|');\n\nif (parts[0] === 'book' && parts.length === 3) {\n    return [{\n        json: {\n            action: 'book',\n            user_id: context.user_id,\n            professional_id: '2eebc9bc-c2f8-46f8-9e78-7da0909fcca4',\n            service_id: '0833b301-4b02-44f4-92a4-f862575f5f6c',\n            start_time: parts[1],\n            end_time: parts[2],\n            chat_id: context.chat_id\n        }\n    }];\n}\nreturn [{ json: { action: 'unknown', chat_id: context.chat_id } }];\n"
+      },
+      "id": "proc_callback",
+      "name": "Code: Process Callback",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1540,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "is_book",
+              "leftValue": "={{ $json.action }}",
+              "rightValue": "book",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        }
+      },
+      "id": "check_action",
+      "name": "If: Action is Book?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "source": "database",
+        "workflowId": "ZjW2rAm1rMJoBLZfzKqb2",
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "user_id": "={{ $json.user_id }}",
+            "professional_id": "={{ $json.professional_id }}",
+            "service_id": "={{ $json.service_id }}",
+            "start_time": "={{ $json.start_time }}",
+            "end_time": "={{ $json.end_time }}"
+          }
+        }
+      },
+      "id": "exec_booking",
+      "name": "Exec: Booking Transaction",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.1,
+      "position": [
+        2000,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst result = $input.first().json;\nconst context = $('Code: Process Callback').first().json;\n\nlet message = \"\";\nif (result.status === 'SUCCESS') {\n    message = `\u2705 *\u00a1Reserva Confirmada!*\n\n\ud83c\udd94 ID: \n${result.booking_id}\n\ud83d\uddd3 ${result.time.start}`;\n} else {\n    message = `\u274c *Error al reservar*\n\n${result.message || 'Intenta nuevamente'}`;\n}\n\nreturn [{ json: { chat_id: context.chat_id, text: message } }];\n"
+      },
+      "id": "fmt_booking",
+      "name": "Code: Format Response",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2220,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.chat_id }}",
+        "text": "={{ $json.text }}",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "send_confirm",
+      "name": "Telegram: Send Confirmation",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        2440,
+        560
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "={{ $json.telegram_id }}",
+        "text": "\u26d4 *Acceso Bloqueado*\n\nTu cuenta no tiene permisos o ha sido restringida.",
+        "additionalFields": {
+          "parse_mode": "Markdown"
+        }
+      },
+      "id": "msg_block",
+      "name": "Telegram: Blocked",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1.2,
+      "position": [
+        1100,
+        600
+      ],
+      "credentials": {
+        "telegramApi": {
+          "id": "KGOR7voFnGIJfn1U",
+          "name": "Telegram Bot AutoAgenda"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Telegram Webhook": {
+      "main": [
+        [
+          {
+            "node": "Code: Normalize Input",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Normalize Input": {
+      "main": [
+        [
+          {
+            "node": "Exec: Security Firewall",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec: Security Firewall": {
+      "main": [
+        [
+          {
+            "node": "If: Security Passed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Security Passed?": {
+      "main": [
+        [
+          {
+            "node": "Code: Merge Context",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Blocked",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Merge Context": {
+      "main": [
+        [
+          {
+            "node": "Switch: Type",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: Type": {
+      "main": [
+        [
+          {
+            "node": "Code: Parse Command",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Process Callback",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Parse Command": {
+      "main": [
+        [
+          {
+            "node": "Switch: Command",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Switch: Command": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Welcome",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Telegram: Help",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Code: Prep Availability",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Prep Availability": {
+      "main": [
+        [
+          {
+            "node": "Exec: Availability Engine",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec: Availability Engine": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Buttons",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Buttons": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Send Slots",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Process Callback": {
+      "main": [
+        [
+          {
+            "node": "If: Action is Book?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "If: Action is Book?": {
+      "main": [
+        [
+          {
+            "node": "Exec: Booking Transaction",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Exec: Booking Transaction": {
+      "main": [
+        [
+          {
+            "node": "Code: Format Response",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Code: Format Response": {
+      "main": [
+        [
+          {
+            "node": "Telegram: Send Confirmation",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1"
+  }
+}

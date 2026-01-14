@@ -1,0 +1,25 @@
+{
+  "timestamp": "2026-01-13T16:50:28.754987-03:00",
+  "checks": {
+    "n8n_container": {
+      "status": "RUNNING",
+      "details": "n8n\tUp 7 hours\nn8n_postgres\tUp 7 hours (healthy)"
+    },
+    "webhook": {
+      "status": "ACCESSIBLE",
+      "http_code": 404
+    },
+    "database": {
+      "status": "CONNECTED",
+      "professional_count": 3
+    },
+    "workflow_status": {
+      "status": "MANUAL_CHECK_REQUIRED"
+    },
+    "gcal_credentials": {
+      "status": "MANUAL_CHECK_REQUIRED"
+    }
+  },
+  "overall_status": "HEALTHY",
+  "failed_checks": []
+}
